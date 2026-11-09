@@ -7,6 +7,9 @@ CONF_DEVICE_ID = "device_id"
 CONF_REQUEST_TIMEOUT = "request_timeout"
 CONF_POLLING_INTERVAL = "polling_interval"
 CONF_RATE_LIMIT_DELAY = "rate_limit_delay"
+CONF_SAVE_API_KEY = "save_api_key"
+CONF_FAN_RELAYS = "fan_relays"
+CONF_IS_LOCK = "is_lock"
 TINXY_BACKEND = "https://backend.tinxy.in/"
 
 # 5s, not 3s: before 3.0.0 the coordinator built its own hubs and so polled with

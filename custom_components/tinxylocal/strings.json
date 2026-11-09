@@ -2,12 +2,47 @@
   "config": {
     "step": {
       "user": {
-        "title": "Configure Device",
+        "title": "Add Tinxy device",
+        "menu_options": {
+          "cloud": "Use my Tinxy API token (recommended)",
+          "manual": "Enter IP and device key by hand (no cloud)"
+        }
+      },
+      "cloud": {
+        "title": "Tinxy API token",
         "data": {
           "host": "[%key:common::config_flow::data::host%]",
           "mqtt_pass": "MQTT Password",
           "device_id": "Device ID",
           "api_key": "[%key:common::config_flow::data::api_key%]"
+        }
+      },
+      "manual": {
+        "title": "Add device without the cloud",
+        "description": "Enter the device's IP address and its device key (the `mqttPassword` from the Tinxy cloud). The key cannot be checked without switching something, so a wrong one shows up as an error on the first command.",
+        "data": {
+          "host": "[%key:common::config_flow::data::host%]",
+          "mqtt_pass": "Device key"
+        }
+      },
+      "manual_device": {
+        "title": "Describe the device",
+        "description": "Found a {model} with {relays} relay(s).",
+        "data": {
+          "name": "Name",
+          "fan_relays": "Relays that drive a fan",
+          "is_lock": "This is a door lock"
+        }
+      },
+      "select_device": {
+        "title": "Select device",
+        "data": {
+          "device_id": "Device",
+          "host": "[%key:common::config_flow::data::host%]",
+          "save_api_key": "Remember API token"
+        },
+        "data_description": {
+          "save_api_key": "Keep the token so the next device can be added without retyping it. Runtime never uses it; untick to store nothing cloud-related."
         }
       },
       "choose_token": {
@@ -21,19 +56,38 @@
         "title": "Discovered Tinxy device",
         "description": "A Tinxy device was found at {host} (chip {chip_id}).\n\nEnter your Tinxy API key to match it against your account and add it.",
         "data": {
-          "api_key": "[%key:common::config_flow::data::api_key%]"
+          "api_key": "[%key:common::config_flow::data::api_key%]",
+          "save_api_key": "Remember API token"
+        },
+        "data_description": {
+          "save_api_key": "Keep the token so the next device can be added without retyping it. Runtime never uses it; untick to store nothing cloud-related."
         }
       },
       "reconfigure": {
         "title": "Reconfigure Tinxy device",
-        "description": "Update the address this device is reached at, or replace the API key. The IP is checked against the device's chip id before it is saved.",
+        "description": "Update the address this device is reached at, or replace or remove the stored API key. The IP is checked against the device's chip id before it is saved.",
         "data": {
           "host": "[%key:common::config_flow::data::host%]",
           "api_key": "[%key:common::config_flow::data::api_key%]"
         },
         "data_description": {
           "host": "Local IP address of the Tinxy device",
-          "api_key": "Leave unchanged if not updating"
+          "api_key": "Leave blank to stop storing a token. Only needed to add more devices from the cloud."
+        }
+      },
+      "zeroconf_method": {
+        "title": "Discovered Tinxy device",
+        "description": "A Tinxy device was found at {host} (chip {chip_id}). How do you want to add it?",
+        "menu_options": {
+          "zeroconf_confirm": "Use my Tinxy API token (recommended)",
+          "zeroconf_manual": "Enter the device key by hand (no cloud)"
+        }
+      },
+      "zeroconf_manual": {
+        "title": "Add discovered device without the cloud",
+        "description": "Enter the device key (the `mqttPassword` from the Tinxy cloud) for the device at {host} (chip {chip_id}). It cannot be checked without switching something, so a wrong key shows up as an error on the first command.",
+        "data": {
+          "mqtt_pass": "Device key"
         }
       }
     },

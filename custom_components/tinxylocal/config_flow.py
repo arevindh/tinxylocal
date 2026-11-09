@@ -8,7 +8,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.const import CONF_API_KEY, CONF_HOST
+from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
@@ -16,7 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import CONF_DEVICE, CONF_DEVICE_ID, CONF_MQTT_PASS, CONF_POLLING_INTERVAL, CONF_RATE_LIMIT_DELAY, CONF_REQUEST_TIMEOUT, DEFAULT_POLLING_INTERVAL, DEFAULT_RATE_LIMIT_DELAY, DEFAULT_REQUEST_TIMEOUT, DOMAIN, TINXY_BACKEND
+from .const import CONF_DEVICE, CONF_DEVICE_ID, CONF_FAN_RELAYS, CONF_IS_LOCK, CONF_MQTT_PASS, CONF_SAVE_API_KEY, CONF_POLLING_INTERVAL, CONF_RATE_LIMIT_DELAY, CONF_REQUEST_TIMEOUT, DEFAULT_POLLING_INTERVAL, DEFAULT_RATE_LIMIT_DELAY, DEFAULT_REQUEST_TIMEOUT, DOMAIN, TINXY_BACKEND
 from .hub import TinxyConnectionException, TinxyLocalHub
 from .tinxycloud import TinxyCloud, TinxyHostConfiguration
 
@@ -89,15 +89,75 @@ def _chip_id(device: dict[str, Any]) -> str | None:
     return (device.get("uuidRef") or {}).get("uuid")
 
 
-def _entry_data(device: dict[str, Any], host: str, api_token: str) -> dict[str, Any]:
-    """Build the config entry payload for a selected cloud device."""
+def _entry_data(
+    device: dict[str, Any], host: str, api_token: str | None
+) -> dict[str, Any]:
+    """Build the config entry payload for a selected cloud device.
+
+    `api_token` is None when the user chose not to keep it: runtime never
+    talks to the cloud, the token only saves retyping it for the next device.
+    """
     _backfill_device_names(device)
-    return {
+    data = {
         CONF_DEVICE: device,
         CONF_HOST: host,
         CONF_MQTT_PASS: device["mqttPassword"],
         CONF_DEVICE_ID: device["uuidRef"]["uuid"],
-        CONF_API_KEY: api_token,
+    }
+    if api_token:
+        data[CONF_API_KEY] = api_token
+    return data
+
+
+_PASSWORD = selector.TextSelector(
+    selector.TextSelectorConfig(
+        type=selector.TextSelectorType.PASSWORD, autocomplete="off"
+    )
+)
+
+
+def _manual_base(host: str, info: dict[str, Any]) -> dict[str, Any]:
+    """What the manual path learns from `/info`: everything but the key."""
+    return {
+        CONF_HOST: host,
+        CONF_DEVICE_ID: str(info["chip_id"]).strip(),
+        "model": str(info.get("model") or "Tinxy"),
+        "relays": len(str(info.get("state") or "")),
+    }
+
+
+def _manual_device(
+    chip_id: str, name: str, model: str, relays: int, fans: list[str], is_lock: bool
+) -> dict[str, Any]:
+    """Build a cloud-shaped device record without the cloud.
+
+    Downstream code reads `entry.data[CONF_DEVICE]` as the cloud payload, so
+    the manual path fakes exactly the fields it reads and nothing else.
+    `_id` is the chip id: there is no cloud id, and it only has to be stable.
+    """
+    if is_lock:
+        return {
+            "_id": chip_id,
+            "name": name,
+            "devices": [name],
+            "deviceTypes": ["Lock"],
+            "typeId": {
+                "name": model,
+                "gtype": "action.devices.types.LOCK",
+                "features": ["LOCK"],
+            },
+        }
+    kinds = ["FAN" if str(i) in fans else "SWITCH" for i in range(1, relays + 1)]
+    return {
+        "_id": chip_id,
+        "name": name,
+        "devices": [f"{k.title()} {i}" for i, k in enumerate(kinds, 1)],
+        "deviceTypes": ["Fan" if k == "FAN" else "Switch" for k in kinds],
+        "typeId": {
+            "name": model,
+            "gtype": "action.devices.types.SWITCH",
+            "features": kinds,
+        },
     }
 
 
@@ -120,6 +180,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.cloud_devices = {}
         self.discovered_host: str | None = None
         self.discovered_chip_id: str | None = None
+        self.manual: dict[str, Any] = {}
 
     @staticmethod
     def async_get_options_flow(
@@ -155,8 +216,40 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.discovered_host = host
         self.discovered_chip_id = str(info["chip_id"]).strip()
         self.context["title_placeholders"] = {"name": f"Tinxy ({host})"}
+        self.manual = _manual_base(host, info)
 
-        return await self.async_step_zeroconf_confirm()
+        # A saved token means this user already uses the cloud path: keep
+        # discovery one click instead of putting a menu in front of it.
+        if self._saved_token():
+            return await self.async_step_zeroconf_confirm()
+        return self.async_show_menu(
+            step_id="zeroconf_method",
+            menu_options=["zeroconf_confirm", "zeroconf_manual"],
+            description_placeholders={"host": host, "chip_id": self.discovered_chip_id},
+        )
+
+    def _saved_token(self) -> str | None:
+        """Return an API token kept by any configured device, if there is one."""
+        for entry in self._async_current_entries():
+            if CONF_API_KEY in entry.data:
+                return entry.data[CONF_API_KEY]
+        return None
+
+    async def async_step_zeroconf_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Add a discovered device with only its device key, no cloud."""
+        if user_input is not None:
+            self.manual[CONF_MQTT_PASS] = user_input[CONF_MQTT_PASS].strip()
+            return await self.async_step_manual_device()
+        return self.async_show_form(
+            step_id="zeroconf_manual",
+            data_schema=vol.Schema({vol.Required(CONF_MQTT_PASS): _PASSWORD}),
+            description_placeholders={
+                "host": self.discovered_host or "",
+                "chip_id": self.discovered_chip_id or "",
+            },
+        )
 
     async def async_step_zeroconf_confirm(
         self, user_input: dict[str, Any] | None = None
@@ -166,10 +259,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         # Reuse a token from an already-configured device so this is one click.
         if self.api_token is None:
-            for entry in self._async_current_entries():
-                if CONF_API_KEY in entry.data:
-                    self.api_token = entry.data[CONF_API_KEY]
-                    break
+            self.api_token = self._saved_token()
 
         if user_input is not None:
             self.api_token = user_input.get(CONF_API_KEY) or self.api_token
@@ -189,7 +279,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 else:
                     return self.async_create_entry(
                         title=device["name"],
-                        data=_entry_data(device, self.discovered_host, self.api_token),
+                        data=_entry_data(
+                            device,
+                            self.discovered_host,
+                            self.api_token
+                            if user_input.get(CONF_SAVE_API_KEY, True)
+                            else None,
+                        ),
                     )
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Failed to look up discovered device")
@@ -198,7 +294,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="zeroconf_confirm",
             data_schema=vol.Schema(
-                {vol.Required(CONF_API_KEY, default=self.api_token or ""): str}
+                {
+                    vol.Required(CONF_API_KEY, default=self.api_token or ""): str,
+                    vol.Optional(CONF_SAVE_API_KEY, default=True): bool,
+                }
             ),
             errors=errors,
             description_placeholders={
@@ -210,7 +309,104 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Handle the initial step, checking for saved token or requesting it."""
+        """Choose between cloud-assisted and fully manual setup."""
+        return self.async_show_menu(step_id="user", menu_options=["cloud", "manual"])
+
+    async def async_step_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Add a device from its IP and device key, never touching the cloud.
+
+        `/info` gives the chip id, model and relay count. The key cannot be
+        checked here: the only authenticated call is a toggle, which would
+        switch something. A wrong key shows up as an error on the first command.
+        """
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            info = None
+            try:
+                info = await TinxyLocalHub(self.hass, host).get_info(
+                    async_get_clientsession(self.hass)
+                )
+            except TinxyConnectionException:
+                errors["base"] = "cannot_connect"
+            if not errors and not (info and info.get("chip_id") and info.get("state")):
+                errors["base"] = "api_not_available"
+            if not errors:
+                chip_id = str(info["chip_id"]).strip()
+                await self.async_set_unique_id(chip_id)
+                self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                self.manual = {
+                    **_manual_base(host, info),
+                    CONF_MQTT_PASS: user_input[CONF_MQTT_PASS].strip(),
+                }
+                return await self.async_step_manual_device()
+
+        return self.async_show_form(
+            step_id="manual",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST): str,
+                    vol.Required(CONF_MQTT_PASS): _PASSWORD,
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_manual_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Name the device and say which relays are fans, or that it is a lock."""
+        m = self.manual
+        if user_input is not None:
+            name = user_input[CONF_NAME].strip() or m["model"]
+            device = _manual_device(
+                m[CONF_DEVICE_ID],
+                name,
+                m["model"],
+                m["relays"],
+                user_input.get(CONF_FAN_RELAYS, []),
+                user_input.get(CONF_IS_LOCK, False),
+            )
+            return self.async_create_entry(
+                title=name,
+                data={
+                    CONF_DEVICE: device,
+                    CONF_HOST: m[CONF_HOST],
+                    CONF_MQTT_PASS: m[CONF_MQTT_PASS],
+                    CONF_DEVICE_ID: m[CONF_DEVICE_ID],
+                },
+            )
+
+        # Only a prefill from the model name; the user sees and can change it.
+        # ponytail: model-string guess, read relay kinds from firmware if it ever reports them
+        model = m["model"].upper()
+        relays = [str(i) for i in range(1, m["relays"] + 1)]
+        return self.async_show_form(
+            step_id="manual_device",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_NAME, default=m["model"]): str,
+                    vol.Optional(
+                        CONF_FAN_RELAYS,
+                        default=relays[-1:] if "FAN" in model else [],
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=relays, multiple=True)
+                    ),
+                    vol.Optional(CONF_IS_LOCK, default="LOCK" in model): bool,
+                }
+            ),
+            description_placeholders={
+                "model": m["model"],
+                "relays": str(m["relays"]),
+            },
+        )
+
+    async def async_step_cloud(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Handle the cloud path, checking for saved token or requesting it."""
         errors: dict[str, str] = {}
 
         # Check for an existing token in any active config entries
@@ -249,7 +445,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         # Show API key entry form if no token exists
         return self.async_show_form(
-            step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
+            step_id="cloud", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
         )
 
     async def async_step_reconfigure(
@@ -265,14 +461,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
+            # Blank means "do not keep a token"; runtime never needs one.
+            token = (user_input.get(CONF_API_KEY) or "").strip()
             try:
-                if user_input[CONF_API_KEY] != entry.data.get(CONF_API_KEY):
-                    await validate_input(self.hass, user_input)
+                if token and token != entry.data.get(CONF_API_KEY):
+                    await validate_input(self.hass, {CONF_API_KEY: token})
 
                 hub = TinxyLocalHub(self.hass, user_input[CONF_HOST])
+                # device_id, not uuidRef: manual entries have no cloud record.
                 status = await hub.validate_ip(
-                    async_get_clientsession(self.hass),
-                    entry.data[CONF_DEVICE]["uuidRef"]["uuid"],
+                    async_get_clientsession(self.hass), entry.data[CONF_DEVICE_ID]
                 )
                 if status != "ok":
                     errors["base"] = {
@@ -288,21 +486,20 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "unknown"
 
             if not errors:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data_updates={
-                        CONF_HOST: user_input[CONF_HOST],
-                        CONF_API_KEY: user_input[CONF_API_KEY],
-                    },
-                )
+                data = {**entry.data, CONF_HOST: user_input[CONF_HOST]}
+                data.pop(CONF_API_KEY, None)
+                if token:
+                    data[CONF_API_KEY] = token
+                return self.async_update_reload_and_abort(entry, data=data)
 
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_HOST, default=entry.data[CONF_HOST]): str,
-                    vol.Required(
-                        CONF_API_KEY, default=entry.data.get(CONF_API_KEY, "")
+                    vol.Optional(
+                        CONF_API_KEY,
+                        description={"suggested_value": entry.data.get(CONF_API_KEY)},
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(
                             type=selector.TextSelectorType.PASSWORD,
@@ -320,7 +517,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the step where user chooses to use the existing token or enter a new one."""
         if user_input["token_choice"] == "existing":
             return await self.async_step_select_device()
-        return self.async_show_form(step_id="user", data_schema=STEP_USER_DATA_SCHEMA)
+        return self.async_show_form(step_id="cloud", data_schema=STEP_USER_DATA_SCHEMA)
 
     async def async_step_select_device(
         self, user_input: dict[str, Any] = None
@@ -379,7 +576,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=selected_device["name"],
                     data=_entry_data(
-                        selected_device, user_input[CONF_HOST], self.api_token
+                        selected_device,
+                        user_input[CONF_HOST],
+                        self.api_token
+                        if user_input.get(CONF_SAVE_API_KEY, True)
+                        else None,
                     ),
                 )
 
@@ -395,6 +596,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_DEVICE_ID): vol.In(device_options),
                 vol.Required(CONF_HOST): str,
+                vol.Optional(CONF_SAVE_API_KEY, default=True): bool,
             }
         )
 
