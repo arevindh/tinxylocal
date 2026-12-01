@@ -1,7 +1,9 @@
 # Tinxy Local
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=flat-square)](https://github.com/hacs/integration)
+<!-- ha-marketplace:exclude-start -->
+[![Marketplace](https://img.shields.io/badge/Marketplace-Default-41BDF5.svg?style=flat-square)](https://www.home-assistant.io/integrations/marketplace/)
 [![Version](https://img.shields.io/github/v/release/arevindh/tinxylocal?style=flat-square)](https://github.com/arevindh/tinxylocal/releases)
+<!-- ha-marketplace:exclude-end -->
 
 Control **Tinxy smart switches, fan controllers and door locks** directly over your home Wi-Fi
 from Home Assistant. No cloud round trip, no MQTT broker, no polling someone else's server.
@@ -76,27 +78,40 @@ cannot use it.
 
 ---
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### Via HACS (recommended)
+[![Open your Home Assistant instance and open this repository.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=arevindh&repository=tinxylocal&category=integration)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=arevindh&repository=tinxylocal&category=integration)
+The button works on every version: from 2026.11 it opens the repository in the Marketplace.
+Then select **Download** and **restart Home Assistant**.
 
-Click the button above, then **Download**, then **restart Home Assistant**.
+### Home Assistant 2026.11 or newer: Marketplace
 
-Or by hand:
+HACS is built into Home Assistant from 2026.11 as the
+[Marketplace](https://www.home-assistant.io/integrations/marketplace/), and Tinxy Local is in its
+default catalogue.
+
+1. Go to **Settings → Marketplace**.
+2. Search for **Tinxy Local**, open it and select **Download**.
+3. **Restart Home Assistant.**
+
+Already installed through HACS? Nothing to do: upgrading to 2026.11 moves it into the
+Marketplace, and updates keep arriving there.
+
+### Home Assistant 2026.10 or older: HACS
 
 1. In Home Assistant, open **HACS**.
-2. Add `https://github.com/arevindh/tinxylocal` as a custom repository, category **Integration**.
-3. Install **Tinxy Local**.
-4. **Restart Home Assistant.**
+2. Search for **Tinxy Local** and select **Download**.
+3. **Restart Home Assistant.**
 
 ### Manually
 
 Copy `custom_components/tinxylocal/` into your Home Assistant `config/custom_components/`
-directory, then restart.
+directory, then restart. Manual installs do not get update notifications.
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## Adding your devices
 
@@ -156,6 +171,10 @@ Every device also gets three diagnostic sensors:
 Wi-Fi signal is disabled on purpose. It changes on almost every poll, so leaving it on writes
 a large number of rows to your recorder database for very little benefit. Enable it from the
 device page if you are chasing down a signal problem.
+
+When reporting a bug, attach the diagnostics download: on the device page, open the three-dot
+menu and pick **Download diagnostics**. It contains the entry settings and what the device last
+reported, with the device key and API token removed.
 
 ---
 
