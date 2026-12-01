@@ -131,15 +131,15 @@ async def test_user_flow_cannot_connect(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "fragment"),
+    ("status", "error"),
     [
-        ("wrong_chip_id", "chip id"),
-        ("api_not_available", "Local API not available"),
-        ("connection_error", "Connection error"),
+        ("wrong_chip_id", "wrong_chip_id"),
+        ("api_not_available", "api_not_available"),
+        ("connection_error", "cannot_connect"),
     ],
 )
 async def test_select_device_rejects_bad_ip(
-    hass: HomeAssistant, device_online: AiohttpClientMocker, status: str, fragment: str
+    hass: HomeAssistant, device_online: AiohttpClientMocker, status: str, error: str
 ) -> None:
     """A wrong or unreachable IP must not silently attach to another device."""
     result = await _start_cloud(hass)
@@ -154,7 +154,7 @@ async def test_select_device_rejects_bad_ip(
             result["flow_id"], {CONF_DEVICE_ID: DEVICE_ID, CONF_HOST: HOST}
         )
     assert result["type"] is FlowResultType.FORM
-    assert fragment.lower() in result["errors"]["base"].lower()
+    assert result["errors"] == {"base": error}
 
 
 async def test_select_device_unknown_device(
@@ -170,33 +170,30 @@ async def test_select_device_unknown_device(
 
     flow = ConfigFlow()
     flow.hass = hass
+    flow.handler = DOMAIN
+    flow.context = {"source": config_entries.SOURCE_USER}
     flow.api_token = API_KEY
 
     result = await flow.async_step_select_device(
         {CONF_DEVICE_ID: "does-not-exist", CONF_HOST: HOST}
     )
     assert result["type"] is FlowResultType.FORM
-    assert "not found" in result["errors"]["base"].lower()
+    assert result["errors"] == {"base": "device_not_in_account"}
 
 
-async def test_select_device_already_configured_aborts(
+async def test_select_device_hides_configured_devices(
     hass: HomeAssistant, device_online: AiohttpClientMocker, mock_entry: MockConfigEntry
 ) -> None:
-    """Adding the same device twice aborts instead of landing in the form.
-
-    `_abort_if_unique_id_configured` raises AbortFlow, which the step's broad
-    except would otherwise convert into a form error.
-    """
+    """A device already added is not offered again in the picker."""
     mock_entry.add_to_hass(hass)
     result = await _start_cloud(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"token_choice": "existing"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_DEVICE_ID: DEVICE_ID, CONF_HOST: HOST}
-    )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result["step_id"] == "select_device"
+    options = result["data_schema"].schema[CONF_DEVICE_ID].container
+    assert DEVICE_ID not in options
+    assert options  # the account's other devices are still there
 
 
 async def test_existing_token_is_offered(
@@ -477,7 +474,7 @@ async def test_rejected_token_raises_invalid_auth(hass: HomeAssistant) -> None:
 async def test_zeroconf_reuses_a_saved_token(
     hass: HomeAssistant, device_online: AiohttpClientMocker, mock_entry: MockConfigEntry
 ) -> None:
-    """A second device is one click: the token comes from the first entry."""
+    """A saved token still shows the menu (manual stays reachable) and pre-fills cloud."""
     mock_entry.add_to_hass(hass)
     device_online.clear_requests()
     device_online.get(
@@ -485,9 +482,7 @@ async def test_zeroconf_reuses_a_saved_token(
     )
     device_online.get(CLOUD_URL, json=CLOUD_DEVICES)
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     assert result["step_id"] == "zeroconf_confirm"
     # the saved token is pre-filled, so submitting the form as-is works
     result = await hass.config_entries.flow.async_configure(

@@ -10,7 +10,6 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_NAME
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import selector
@@ -215,17 +214,27 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         self.discovered_host = host
         self.discovered_chip_id = str(info["chip_id"]).strip()
-        self.context["title_placeholders"] = {"name": f"Tinxy ({host})"}
         self.manual = _manual_base(host, info)
+        self.context["title_placeholders"] = {
+            "name": f"Tinxy {self.manual['model']} ({host})"
+        }
 
-        # A saved token means this user already uses the cloud path: keep
-        # discovery one click instead of putting a menu in front of it.
-        if self._saved_token():
-            return await self.async_step_zeroconf_confirm()
+        # Always offer both paths: a saved token pre-fills the cloud form, but
+        # skipping the menu would hide the no-cloud option on mixed setups.
+        return await self.async_step_zeroconf_method()
+
+    async def async_step_zeroconf_method(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Let a discovered device be added with or without the cloud."""
+        # HA rejects a menu whose step_id has no matching async_step_ method.
         return self.async_show_menu(
             step_id="zeroconf_method",
             menu_options=["zeroconf_confirm", "zeroconf_manual"],
-            description_placeholders={"host": host, "chip_id": self.discovered_chip_id},
+            description_placeholders={
+                "host": self.discovered_host or "",
+                "chip_id": self.discovered_chip_id or "",
+            },
         )
 
     def _saved_token(self) -> str | None:
@@ -387,12 +396,20 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="manual_device",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_NAME, default=m["model"]): str,
+                    # No default: the model name made a poor device name.
+                    vol.Required(CONF_NAME): str,
                     vol.Optional(
                         CONF_FAN_RELAYS,
-                        default=relays[-1:] if "FAN" in model else [],
+                        # Cloud features put the fan on relay 1 (WIFI_3SWITCH_1FAN, chip 3804120).
+                        default=relays[:1] if "FAN" in model else [],
                     ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(options=relays, multiple=True)
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=r, label=f"Relay {r}")
+                                for r in relays
+                            ],
+                            multiple=True,
+                        )
                     ),
                     vol.Optional(CONF_IS_LOCK, default="LOCK" in model): bool,
                 }
@@ -531,65 +548,48 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self.hass, {CONF_API_KEY: self.api_token}
             )
 
-        # Build the selection schema
+        # Hide devices already added: picking one could only abort.
+        configured = {e.unique_id for e in self._async_current_entries()}
         device_options = {
             item["_id"]: "{} ({})".format(item["name"], _chip_id(item))
             for item in self.cloud_devices
             if "mqttPassword" in item and _chip_id(item)
+            and _chip_id(item) not in configured
         }
+        if not device_options and not user_input:
+            return self.async_abort(reason="no_devices_left")
 
         if user_input:
-            try:
-                selected_device = find_device_by_id(
-                    self.cloud_devices, user_input[CONF_DEVICE_ID]
+            selected_device = find_device_by_id(
+                self.cloud_devices, user_input[CONF_DEVICE_ID]
+            )
+            if not selected_device:
+                errors["base"] = "device_not_in_account"
+            else:
+                host = user_input[CONF_HOST].strip()
+                status = await TinxyLocalHub(self.hass, host).validate_ip(
+                    async_get_clientsession(self.hass), _chip_id(selected_device)
                 )
-
-                if not selected_device:
-                    raise ValueError("Device not found")  # noqa: TRY301
-
-                web_session = async_get_clientsession(self.hass)
-                hub = TinxyLocalHub(self.hass, user_input[CONF_HOST])
-                validate_status = await hub.validate_ip(
-                    web_session,
-                    selected_device["uuidRef"]["uuid"],
-                )
-
-                _LOGGER.debug("Device selection status: %s", validate_status)
-
-                if validate_status == "wrong_chip_id":
-                    raise ValueError(  # noqa: TRY301
-                        "Wrong Ip address, chip id should be {}".format(
-                            selected_device["uuidRef"]["uuid"]
-                        )
+                _LOGGER.debug("Device selection status: %s", status)
+                if status != "ok":
+                    errors["base"] = {
+                        "wrong_chip_id": "wrong_chip_id",
+                        "api_not_available": "api_not_available",
+                    }.get(status, "cannot_connect")
+                else:
+                    # Keyed on the chip id so mDNS discovery recognises it later.
+                    await self.async_set_unique_id(_chip_id(selected_device))
+                    self._abort_if_unique_id_configured()
+                    return self.async_create_entry(
+                        title=selected_device["name"],
+                        data=_entry_data(
+                            selected_device,
+                            host,
+                            self.api_token
+                            if user_input.get(CONF_SAVE_API_KEY, True)
+                            else None,
+                        ),
                     )
-
-                if validate_status == "api_not_available":
-                    raise ValueError("Local API not available.")  # noqa: TRY301
-
-                if validate_status == "connection_error":
-                    raise ValueError("Connection error.")  # noqa: TRY301
-
-                # Keyed on the chip id so mDNS discovery recognises this device later.
-                await self.async_set_unique_id(selected_device["uuidRef"]["uuid"])
-                self._abort_if_unique_id_configured()
-
-                return self.async_create_entry(
-                    title=selected_device["name"],
-                    data=_entry_data(
-                        selected_device,
-                        user_input[CONF_HOST],
-                        self.api_token
-                        if user_input.get(CONF_SAVE_API_KEY, True)
-                        else None,
-                    ),
-                )
-
-            except AbortFlow:
-                # "already configured" must abort the flow, not land in the form.
-                raise
-            except Exception as e:  # noqa: BLE001
-                _LOGGER.error("Device selection error: %s", e)
-                errors["base"] = str(e)
 
         # Show device selection form with IP configuration
         device_schema = vol.Schema(

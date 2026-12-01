@@ -6,7 +6,7 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
@@ -154,7 +154,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: TinxyConfigEntry) -> boo
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    _async_follow_device_name(hass, entry, device_data["_id"])
+
     return True
+
+
+def _async_follow_device_name(
+    hass: HomeAssistant, entry: TinxyConfigEntry, node_id: str
+) -> None:
+    """Keep the entry title equal to the device name the user gave in HA.
+
+    Manual setup has no friendly name to offer, so titles start as the model.
+    """
+    registry = dr.async_get(hass)
+
+    def sync() -> None:
+        # async_get_device: async_get_device_by_identifier is 2026.x only, hacs.json allows 2025.4
+        device = registry.async_get_device(identifiers={(DOMAIN, node_id)})
+        if device and device.name_by_user and device.name_by_user != entry.title:
+            hass.config_entries.async_update_entry(entry, title=device.name_by_user)
+
+    sync()  # a rename made before this existed
+
+    @callback
+    def on_update(event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
+        if event.data["action"] == "update" and "name_by_user" in event.data["changes"]:
+            sync()
+
+    entry.async_on_unload(
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, on_update)
+    )
 
 
 async def async_remove_config_entry_device(

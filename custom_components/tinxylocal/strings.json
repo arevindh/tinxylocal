@@ -32,6 +32,10 @@
           "name": "Name",
           "fan_relays": "Relays that drive a fan",
           "is_lock": "This is a door lock"
+        },
+        "data_description": {
+          "name": "Shown in Home Assistant, for example Hall or Bedroom.",
+          "fan_relays": "Tick the relay wired to a fan regulator; the rest become switches."
         }
       },
       "select_device": {
@@ -103,7 +107,8 @@
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
       "api_not_available": "The device answered but its local API is not enabled.",
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]"
+      "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]",
+      "no_devices_left": "Every device in this Tinxy account that supports local control is already added."
     }
   },
   "options": {
@@ -117,7 +122,7 @@
           "rate_limit_delay": "Command spacing"
         },
         "data_description": {
-          "request_timeout": "Timeout in seconds for HTTP requests to Tinxy devices. Default is 3 seconds. Increase if you have slow network connections.",
+          "request_timeout": "Timeout in seconds for HTTP requests to Tinxy devices. Default is 5 seconds. Increase if you have slow network connections.",
           "polling_interval": "How often to poll devices for status updates. Default is 6 seconds. Must be greater than or equal to request timeout. Lower values provide faster updates but increase network traffic.",
           "rate_limit_delay": "Minimum gap between commands to one device. Default is 1 second, which is the fastest the device's authentication allows: its token encrypts a whole-second timestamp, so two commands in the same second cannot both be accepted. This applies per device, not per switch. Raise it if a device stops responding."
         }
