@@ -79,15 +79,17 @@ class TinxyLocalHub:
         self._shutdown = False
 
     async def authenticate(self, api_key: str, web_session) -> bool:
-        """Authenticate with the host."""
+        """Return whether the cloud accepts this token.
+
+        A rejected token gets HTTP 401 and an error object, not a device list.
+        """
         api = TinxyCloud(
             host_config=TinxyHostConfiguration(
                 api_token=api_key, api_url=TINXY_BACKEND
             ),
             web_session=web_session,
         )
-        await api.sync_devices()
-        return True
+        return isinstance(await api.get_device_list(), list)
 
     async def get_info(
         self, web_session, *, quiet_not_found: bool = False

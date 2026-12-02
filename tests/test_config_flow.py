@@ -327,6 +327,25 @@ async def test_zeroconf_device_not_in_account(
     assert result["errors"] == {"base": "device_not_in_account"}
 
 
+REJECTED_TOKEN = {
+    "error": "invalid_token",
+    "error_description": "Invalid token: access token is invalid",
+}
+
+
+async def test_zeroconf_rejected_token(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The cloud's 401 for a bad token reads as invalid auth, not a crash."""
+    aioclient_mock.get(INFO_URL, json=DEVICE_INFO)
+    aioclient_mock.get(CLOUD_URL, status=401, json=REJECTED_TOKEN)
+    result = await _discover(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "bad"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
 async def test_zeroconf_cloud_failure(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -415,6 +434,21 @@ async def test_reconfigure_rejects_bad_new_token(
             {CONF_HOST: HOST, CONF_API_KEY: "a-different-token"},
         )
     assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert loaded_entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_reconfigure_rejected_token_from_cloud(
+    hass: HomeAssistant, device_online: AiohttpClientMocker, loaded_entry: MockConfigEntry
+) -> None:
+    """The cloud's real 401 reply is invalid auth (it was "Unexpected error")."""
+    device_online.clear_requests()
+    device_online.get(INFO_URL, json=DEVICE_INFO)
+    device_online.get(CLOUD_URL, status=401, json=REJECTED_TOKEN)
+    result = await _start_reconfigure(hass, loaded_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_API_KEY: "bad"}
+    )
     assert result["errors"] == {"base": "invalid_auth"}
     assert loaded_entry.data[CONF_API_KEY] == API_KEY
 

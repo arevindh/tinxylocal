@@ -58,7 +58,11 @@ async def read_devices(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, A
     )
     api = TinxyCloud(host_config=host_config, web_session=web_session)
 
-    return await api.get_device_list()
+    devices = await api.get_device_list()
+    # A rejected token gets an error object here, not a list.
+    if not isinstance(devices, list):
+        raise InvalidAuth
+    return devices
 
 
 async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
@@ -299,6 +303,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             else None,
                         ),
                     )
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Failed to look up discovered device")
                 errors["base"] = "cannot_connect"
