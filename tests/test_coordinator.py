@@ -1,5 +1,6 @@
 """Coordinator behaviour: availability and metadata typing."""
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -11,7 +12,10 @@ from .const import DEVICE_INFO, FAN_INFO
 
 
 async def test_entities_go_unavailable_when_device_stops_answering(
-    hass: HomeAssistant, loaded_entry: MockConfigEntry, device_online: AiohttpClientMocker
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    device_online: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A silent device must not keep serving its last known state."""
     assert hass.states.get("switch.hall_led").state == "off"
@@ -25,6 +29,11 @@ async def test_entities_go_unavailable_when_device_stops_answering(
 
     assert coordinator.last_update_success is False
     assert hass.states.get("switch.hall_led").state == "unavailable"
+    # One log line, from the coordinator, naming the real cause.
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert errors[0].name == "custom_components.tinxylocal.coordinator"
+    assert "status 500" in errors[0].getMessage()
 
 
 async def test_firmware_is_coerced_to_string(
