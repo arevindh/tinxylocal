@@ -8,8 +8,9 @@
 Control **Tinxy smart switches, fan controllers and door locks** directly over your home Wi-Fi
 from Home Assistant. No cloud round trip, no MQTT broker, no polling someone else's server.
 
-Your Tinxy account is used **once, during setup**, to look up each device's local key. After that
-every status read and every command goes straight to the device on your LAN.
+Each device needs its local key. You can let your Tinxy account look it up **once, during
+setup**, or skip the cloud entirely and type the key yourself. Either way, every status read and
+every command after that goes straight to the device on your LAN.
 
 Join the [Discord server](https://discord.gg/VH4jgz2f) for support.
 
@@ -48,9 +49,23 @@ Join the [Discord server](https://discord.gg/VH4jgz2f) for support.
 
 ## Before you start
 
-### Getting your API token
+### Choosing how to add devices
 
-In the Tinxy mobile app, tap the **menu icon (☰)** and select **API Token**.
+There are two ways, and you can pick per device:
+
+| | With your API token (recommended) | Without the cloud |
+|---|---|---|
+| You provide | Your Tinxy API token | The device's IP and its device key |
+| Device key | Fetched for you | Typed by hand |
+| Relay names and types | Taken from your Tinxy account | You name the device and tick which relays are fans, or that it is a lock |
+| Key checked at setup | Yes | No: a wrong key shows up as an error on the first command |
+
+**API token:** in the Tinxy mobile app, tap the **menu icon (☰)** and select **API Token**.
+Keeping it in Home Assistant is optional: it is never used after setup, only to pre-fill the
+next device's setup. Untick **Remember API token** to not store it.
+
+**Device key:** this is the `mqttPassword` the Tinxy cloud holds for the device. Use the
+no-cloud path only if you already have it.
 
 ### Checking a device supports local control
 
@@ -73,8 +88,9 @@ cannot use it.
 > - **Device keys also never expire.** The only way to change one is to remove and re-pair the
 >   physical device in the Tinxy app.
 >
-> Both are stored in Home Assistant's `.storage` directory in plain text, which is normal for
-> Home Assistant but worth knowing.
+> The device key, and the API token if you choose to remember it, are stored in Home
+> Assistant's `.storage` directory in plain text, which is normal for Home Assistant but worth
+> knowing.
 
 ---
 
@@ -121,23 +137,28 @@ Each device is added as its own entry. Repeat for each one you want in Home Assi
 
 Tinxy devices announce themselves over mDNS, so Home Assistant usually finds them on its own.
 Look for a **Discovered Tinxy device** card under
-**Settings → Devices & Services**, enter your API token, and submit. The integration matches
-the device against your account and fetches its local key for you.
+**Settings → Devices & Services** and choose how to add it:
 
-If you have already added one device, the token is remembered and discovery becomes a single
-click for the rest.
+- **Use my Tinxy API token:** enter the token and submit. The integration matches the device
+  against your account and fetches its local key for you. If you remembered the token for an
+  earlier device, it is already filled in.
+- **Enter the device key by hand:** enter the key, then name the device and say which relays
+  drive a fan, or that it is a lock. The IP and model come from the discovery itself.
 
-### Manual setup
+### Adding a device yourself
 
 If discovery does not find a device (some networks block mDNS across VLANs):
 
 1. Go to **Settings → Devices & Services → Add Integration**.
-2. Search for **Tinxy Local**.
-3. Enter your API token, or reuse a saved one.
-4. Pick the device from the list and enter its **local IP address**.
+2. Search for **Tinxy Local** and choose a method.
+3. **With your API token:** enter the token, pick the device from the list and enter its
+   **local IP address**. Setup fails deliberately if the IP does not belong to the device you
+   picked, so a typo cannot silently attach you to the wrong switch.
+4. **Without the cloud:** enter the device's **local IP address** and its **device key**,
+   then name it and say which relays drive a fan, or that it is a lock.
 
-Setup fails deliberately if the IP does not belong to the device you selected, so a typo
-cannot silently attach you to the wrong switch.
+Pick the method you will keep. Switching a device between them later means deleting it and
+adding it again, and its entity ids change.
 
 > [!TIP]
 > Give your Tinxy devices static DHCP leases on your router. If an address does change,
@@ -185,7 +206,7 @@ Open the device, then **⋮ → Reconfigure** to change where the device is and 
 | Setting | What it does |
 |---|---|
 | Device IP address | Where to reach the device |
-| API key | Used only to re-validate your account |
+| API key | Optional. Only pre-fills the next device's setup. Leave it blank to remove it |
 
 The new IP is checked against the device's chip ID before it is saved, so a typo cannot
 silently point the entry at different hardware. If re-pointing an entry leaves an old device
@@ -262,11 +283,11 @@ Check `http://<device-ip>/info` in a browser first. No response means local cont
 enabled on the device. If `/info` works but discovery does not find it, mDNS is probably
 blocked between Home Assistant and the device: use manual setup instead.
 
-### "Device rejected the request (HTTP 400)"
+### "Device rejected the command (HTTP 400)"
 
-The device did not accept the command. Usually the device key is wrong, which happens if the
-device was re-paired in the Tinxy app after being added here. Re-add the device to fetch the
-current key.
+The device did not accept the command. If it keeps happening the device key is wrong: it was
+mistyped during setup without the cloud, or the device was re-paired in the Tinxy app after
+being added here. Delete the device and add it again with the correct key.
 
 ### A device stops responding after rapid toggling
 
