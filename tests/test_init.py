@@ -168,3 +168,20 @@ async def test_device_removal_refuses_the_live_device(
         name="Old Hall",
     )
     assert await async_remove_config_entry_device(hass, loaded_entry, stale)
+
+
+async def test_entry_title_follows_device_rename(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """Renaming the device in HA renames the integration entry too."""
+    from homeassistant.helpers import device_registry as dr
+
+    from .const import DEVICE_ID
+
+    registry = dr.async_get(hass)
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, DEVICE_ID), loaded_entry.entry_id
+    )
+    registry.async_update_device(device.id, name_by_user="Living Room")
+    await hass.async_block_till_done()
+    assert loaded_entry.title == "Living Room"

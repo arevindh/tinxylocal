@@ -79,28 +79,21 @@ class TinxyLocalHub:
         self._shutdown = False
 
     async def authenticate(self, api_key: str, web_session) -> bool:
-        """Authenticate with the host."""
+        """Return whether the cloud accepts this token.
+
+        A rejected token gets HTTP 401 and an error object, not a device list.
+        """
         api = TinxyCloud(
             host_config=TinxyHostConfiguration(
                 api_token=api_key, api_url=TINXY_BACKEND
             ),
             web_session=web_session,
         )
-        await api.sync_devices()
-        return True
+        return isinstance(await api.get_device_list(), list)
 
-    async def get_info(
-        self, web_session, *, quiet_not_found: bool = False
-    ) -> dict | None:
-        """Return the raw /info payload, or None if the device did not answer with one.
-
-        `quiet_not_found` logs a 404 at debug instead of error, for probes of
-        hosts that may not be Tinxy devices. Any other failure still logs as
-        an error.
-        """
-        response = await self._send_request(
-            "GET", "/info", web_session=web_session, quiet_not_found=quiet_not_found
-        )
+    async def get_info(self, web_session) -> dict | None:
+        """Return the raw /info payload, or None if the device did not answer with one."""
+        response = await self._send_request("GET", "/info", web_session=web_session)
         return response if isinstance(response, dict) else None
 
     async def validate_ip(self, web_session, chip_id=None) -> str:
@@ -125,33 +118,20 @@ class TinxyLocalHub:
         except TinxyConnectionException as _e:
             return "connection_error"
 
-    async def _validate_response(self, endpoint, response):
-        """Validate HTTP response from the device."""
-        if response.status == 200:
-            return await response.json(content_type=None)
-        if response.status == 400:
-            _LOGGER.error(
-                "Request failed at %s with status %d", endpoint, response.status
-            )
-            raise TinxyConnectionException(f"Request error: status {response.status}")
-        return None
-
     async def _send_request(
-        self,
-        method: str,
-        endpoint: str,
-        payload=None,
-        web_session=None,
-        *,
-        quiet_not_found: bool = False,
+        self, method: str, endpoint: str, payload=None, web_session=None
     ):
-        """Handle HTTP requests and error checking."""
+        """Handle HTTP requests and error checking.
+
+        Failures log at debug only. Every caller already reports the error
+        once where the user sees it: the config flow form, the command's
+        HomeAssistantError, or the coordinator's unavailable/recovered pair.
+        Logging here too printed each failed poll twice, every poll.
+        """
         url = f"{self.host}{endpoint}"
 
-        def handle_exception(
-            message: str, exception: Exception | None, level: int = logging.ERROR
-        ):
-            _LOGGER.log(level, message)
+        def handle_exception(message: str, exception: Exception | None):
+            _LOGGER.debug(message)
             raise TinxyConnectionException(message) from exception
 
         try:
@@ -165,14 +145,13 @@ class TinxyLocalHub:
                 if response.status == 200:
                     return await response.json(content_type=None)
                 if response.status == 400:
+                    # The key cannot be edited in place: reconfigure only owns
+                    # host and API token, so the way out is to add it again.
                     handle_exception(
-                        f"Device at {url} rejected the request (HTTP 400). Check that "
-                        "the device key is correct in the integration options.",
+                        f"Device at {url} rejected the command (HTTP 400). If this "
+                        "keeps happening the device key is wrong: delete the device "
+                        "and add it again with the correct key.",
                         None,
-                    )
-                if response.status == 404 and quiet_not_found:
-                    handle_exception(
-                        f"No Tinxy API at {url} (HTTP 404)", None, logging.DEBUG
                     )
                 handle_exception(
                     f"Unexpected error for request to {url}: "
@@ -180,8 +159,7 @@ class TinxyLocalHub:
                     None,
                 )
         except TinxyConnectionException:
-            # Already logged and raised by handle_exception above. Without this
-            # the catch-all below logs the same failure a second time.
+            # Raised by handle_exception above; the catch-all below would wrap it.
             raise
         except TimeoutError as e:
             handle_exception(f"Request to {url} timed out", e)
@@ -246,14 +224,10 @@ class TinxyLocalHub:
                 "GET", "/info", web_session=web_session
             )
             return self._decode_device_data(device_data, node)
-        except TinxyConnectionException as e:
-            _LOGGER.error("Failed to update status for node %s: %s", node["name"], e)
-            raise TinxyLocalException(
-                "Error fetching device data, TinxyConnectionException"
-            ) from e
         except Exception as e:
-            _LOGGER.error("Error fetching device data: %s", e)
-            raise TinxyLocalException("Error fetching device data, Exception") from e
+            # The coordinator logs this once when the device goes unavailable,
+            # so carry the real cause instead of logging it here every poll.
+            raise TinxyLocalException(str(e)) from e
 
     @staticmethod
     def _decode_device_data(data, node):
@@ -481,7 +455,8 @@ class TinxyLocalHub:
                         command.future.set_result(result)
 
                 except Exception as e:
-                    _LOGGER.error(
+                    # The caller's future re-raises this as HomeAssistantError.
+                    _LOGGER.debug(
                         "Error executing command for device %s: %s", device_id, e
                     )
                     if command.future and not command.future.done():

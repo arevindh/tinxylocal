@@ -124,21 +124,29 @@ async def test_optimistic_guess_reverts_if_the_relay_did_not_move(
 
 
 async def test_failed_command_surfaces_to_the_user(
-    hass: HomeAssistant, loaded_entry: MockConfigEntry, device_online: AiohttpClientMocker
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    device_online: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A rejected command must not fail silently."""
+    """A rejected command must not fail silently, nor be logged twice."""
     device_online.clear_requests()
     device_online.get("http://10.0.28.17/info", json={"state": "00", "rssi": -60,
         "ip": "10.0.28.17", "version": 82, "status": 1, "chip_id": "11509299",
         "ssid": "x", "firmware": 82, "model": "WIFI_2SWITCH_V1"})
     device_online.post(TOGGLE_URL, status=400)
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError, match="add it again with the correct key"):
         await hass.services.async_call(
             "switch", "turn_on", {ATTR_ENTITY_ID: "switch.hall_led"}, blocking=True
         )
 
     assert hass.states.get("switch.hall_led").state == STATE_OFF
+    # The error reaches the user through the exception; the hub adds no ERROR lines.
+    assert not [
+        r for r in caplog.records
+        if r.name.startswith("custom_components.tinxylocal") and r.levelname == "ERROR"
+    ]
 
 
 async def test_a_second_switch_keeps_its_state_while_queued(

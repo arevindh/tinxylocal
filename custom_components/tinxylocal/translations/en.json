@@ -2,12 +2,51 @@
   "config": {
     "step": {
       "user": {
-        "title": "Configure Device",
+        "title": "Add Tinxy device",
+        "menu_options": {
+          "cloud": "Use my Tinxy API token (recommended)",
+          "manual": "Enter IP and device key by hand (no cloud)"
+        }
+      },
+      "cloud": {
+        "title": "Tinxy API token",
         "data": {
           "host": "Host",
           "mqtt_pass": "MQTT Password",
           "device_id": "Device ID",
           "api_key": "API Key"
+        }
+      },
+      "manual": {
+        "title": "Add device without the cloud",
+        "description": "Enter the device's IP address and its device key (the `mqttPassword` from the Tinxy cloud). The key cannot be checked without switching something, so a wrong one shows up as an error on the first command.",
+        "data": {
+          "host": "Host",
+          "mqtt_pass": "Device key"
+        }
+      },
+      "manual_device": {
+        "title": "Describe the device",
+        "description": "Found a {model} with {relays} relay(s).",
+        "data": {
+          "name": "Name",
+          "fan_relays": "Relays that drive a fan",
+          "is_lock": "This is a door lock"
+        },
+        "data_description": {
+          "name": "Shown in Home Assistant, for example Hall or Bedroom.",
+          "fan_relays": "Tick the relay wired to a fan regulator; the rest become switches."
+        }
+      },
+      "select_device": {
+        "title": "Select device",
+        "data": {
+          "device_id": "Device",
+          "host": "Host",
+          "save_api_key": "Remember API token"
+        },
+        "data_description": {
+          "save_api_key": "Keep the token so the next device can be added without retyping it. Runtime never uses it; untick to store nothing cloud-related."
         }
       },
       "choose_token": {
@@ -21,19 +60,38 @@
         "title": "Discovered Tinxy device",
         "description": "A Tinxy device was found at {host} (chip {chip_id}).\n\nEnter your Tinxy API key to match it against your account and add it.",
         "data": {
-          "api_key": "API Key"
+          "api_key": "API Key",
+          "save_api_key": "Remember API token"
+        },
+        "data_description": {
+          "save_api_key": "Keep the token so the next device can be added without retyping it. Runtime never uses it; untick to store nothing cloud-related."
         }
       },
       "reconfigure": {
         "title": "Reconfigure Tinxy device",
-        "description": "Update the address this device is reached at, or replace the API key. The IP is checked against the device's chip id before it is saved.",
+        "description": "Update the address this device is reached at, or replace or remove the stored API key. The IP is checked against the device's chip id before it is saved.",
         "data": {
           "host": "Device IP Address",
           "api_key": "API Key"
         },
         "data_description": {
           "host": "Local IP address of the Tinxy device",
-          "api_key": "Leave unchanged if not updating"
+          "api_key": "Leave blank to stop storing a token. Only needed to add more devices from the cloud."
+        }
+      },
+      "zeroconf_method": {
+        "title": "Discovered Tinxy device",
+        "description": "A Tinxy device was found at {host} (chip {chip_id}). How do you want to add it?",
+        "menu_options": {
+          "zeroconf_confirm": "Use my Tinxy API token (recommended)",
+          "zeroconf_manual": "Enter the device key by hand (no cloud)"
+        }
+      },
+      "zeroconf_manual": {
+        "title": "Add discovered device without the cloud",
+        "description": "Enter the device key (the `mqttPassword` from the Tinxy cloud) for the device at {host} (chip {chip_id}). It cannot be checked without switching something, so a wrong key shows up as an error on the first command.",
+        "data": {
+          "mqtt_pass": "Device key"
         }
       }
     },
@@ -49,7 +107,8 @@
       "already_configured": "Device is already configured",
       "api_not_available": "The device answered but its local API is not enabled.",
       "cannot_connect": "Failed to connect",
-      "reconfigure_successful": "Re-configuration was successful"
+      "reconfigure_successful": "Re-configuration was successful",
+      "no_devices_left": "Every device in this Tinxy account that supports local control is already added."
     }
   },
   "options": {
@@ -63,7 +122,7 @@
           "rate_limit_delay": "Command spacing"
         },
         "data_description": {
-          "request_timeout": "Timeout in seconds for HTTP requests to Tinxy devices. Default is 3 seconds.",
+          "request_timeout": "Timeout in seconds for HTTP requests to Tinxy devices. Default is 5 seconds.",
           "polling_interval": "How often to poll devices for status updates in seconds. Default is 6 seconds. Must be ≥ request timeout.",
           "rate_limit_delay": "Minimum gap between commands to one device. Default is 1 second, which is the fastest the device's authentication allows: its token encrypts a whole-second timestamp, so two commands in the same second cannot both be accepted. This applies per device, not per switch. Raise it if a device stops responding."
         }

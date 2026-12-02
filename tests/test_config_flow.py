@@ -30,6 +30,7 @@ from .const import (
     CLOUD_URL,
     DEVICE_ID,
     DEVICE_INFO,
+    FAN_INFO,
     ENTRY_DATA,
     HOST,
     INFO_URL,
@@ -47,18 +48,27 @@ DISCOVERY = ZeroconfServiceInfo(
 )
 
 
-# --------------------------------------------------------------- manual flow
+async def _start_cloud(hass: HomeAssistant):
+    """Open the user flow and pick the cloud path from the menu."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "cloud"}
+    )
+
+
+# --------------------------------------------------------------- cloud flow
 
 
 async def test_user_flow_creates_entry(
     hass: HomeAssistant, device_online: AiohttpClientMocker
 ) -> None:
     """Token, then device plus IP, produces an entry keyed on the chip id."""
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "cloud"
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: API_KEY}
@@ -82,9 +92,7 @@ async def test_user_flow_unknown_error(hass: HomeAssistant) -> None:
         "custom_components.tinxylocal.config_flow.validate_input",
         side_effect=RuntimeError("boom"),
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_API_KEY: API_KEY}
         )
@@ -100,9 +108,7 @@ async def test_user_flow_invalid_auth(hass: HomeAssistant) -> None:
         "custom_components.tinxylocal.config_flow.validate_input",
         side_effect=InvalidAuth,
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_API_KEY: API_KEY}
         )
@@ -117,9 +123,7 @@ async def test_user_flow_cannot_connect(hass: HomeAssistant) -> None:
         "custom_components.tinxylocal.config_flow.validate_input",
         side_effect=CannotConnect,
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_API_KEY: API_KEY}
         )
@@ -127,20 +131,18 @@ async def test_user_flow_cannot_connect(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "fragment"),
+    ("status", "error"),
     [
-        ("wrong_chip_id", "chip id"),
-        ("api_not_available", "Local API not available"),
-        ("connection_error", "Connection error"),
+        ("wrong_chip_id", "wrong_chip_id"),
+        ("api_not_available", "api_not_available"),
+        ("connection_error", "cannot_connect"),
     ],
 )
 async def test_select_device_rejects_bad_ip(
-    hass: HomeAssistant, device_online: AiohttpClientMocker, status: str, fragment: str
+    hass: HomeAssistant, device_online: AiohttpClientMocker, status: str, error: str
 ) -> None:
     """A wrong or unreachable IP must not silently attach to another device."""
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: API_KEY}
     )
@@ -152,7 +154,7 @@ async def test_select_device_rejects_bad_ip(
             result["flow_id"], {CONF_DEVICE_ID: DEVICE_ID, CONF_HOST: HOST}
         )
     assert result["type"] is FlowResultType.FORM
-    assert fragment.lower() in result["errors"]["base"].lower()
+    assert result["errors"] == {"base": error}
 
 
 async def test_select_device_unknown_device(
@@ -168,35 +170,30 @@ async def test_select_device_unknown_device(
 
     flow = ConfigFlow()
     flow.hass = hass
+    flow.handler = DOMAIN
+    flow.context = {"source": config_entries.SOURCE_USER}
     flow.api_token = API_KEY
 
     result = await flow.async_step_select_device(
         {CONF_DEVICE_ID: "does-not-exist", CONF_HOST: HOST}
     )
     assert result["type"] is FlowResultType.FORM
-    assert "not found" in result["errors"]["base"].lower()
+    assert result["errors"] == {"base": "device_not_in_account"}
 
 
-async def test_select_device_already_configured_aborts(
+async def test_select_device_hides_configured_devices(
     hass: HomeAssistant, device_online: AiohttpClientMocker, mock_entry: MockConfigEntry
 ) -> None:
-    """Adding the same device twice aborts instead of landing in the form.
-
-    `_abort_if_unique_id_configured` raises AbortFlow, which the step's broad
-    except would otherwise convert into a form error.
-    """
+    """A device already added is not offered again in the picker."""
     mock_entry.add_to_hass(hass)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"token_choice": "existing"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_DEVICE_ID: DEVICE_ID, CONF_HOST: HOST}
-    )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result["step_id"] == "select_device"
+    options = result["data_schema"].schema[CONF_DEVICE_ID].container
+    assert DEVICE_ID not in options
+    assert options  # the account's other devices are still there
 
 
 async def test_existing_token_is_offered(
@@ -204,15 +201,25 @@ async def test_existing_token_is_offered(
 ) -> None:
     """With a device already set up, the flow offers the saved token."""
     mock_entry.add_to_hass(hass)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     assert result["step_id"] == "choose_token"
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"token_choice": "new"}
     )
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "cloud"
+
+
+async def _discover(hass: HomeAssistant, method: str = "zeroconf_confirm"):
+    """Announce the device over mDNS and pick a path from the discovery menu."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "zeroconf_method"
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": method}
+    )
 
 
 # ------------------------------------------------------------ zeroconf flow
@@ -222,9 +229,7 @@ async def test_zeroconf_discovery_creates_entry(
     hass: HomeAssistant, device_online: AiohttpClientMocker
 ) -> None:
     """A discovered device is matched to the account by chip id."""
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "zeroconf_confirm"
     assert result["description_placeholders"]["host"] == HOST
@@ -244,9 +249,7 @@ async def test_zeroconf_skips_hub_bulbs(
     """A bulb behind the hub has `uuidRef: null` and must not break the lookup."""
     aioclient_mock.get(INFO_URL, json=DEVICE_INFO)
     aioclient_mock.get(CLOUD_URL, json=CLOUD_DEVICES_WITH_HUB_BULB)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: API_KEY}
     )
@@ -260,9 +263,7 @@ async def test_user_flow_skips_hub_bulbs(
     """The device picker leaves out chip-id-less devices instead of raising."""
     aioclient_mock.get(INFO_URL, json=DEVICE_INFO)
     aioclient_mock.get(CLOUD_URL, json=CLOUD_DEVICES_WITH_HUB_BULB)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: API_KEY}
     )
@@ -318,9 +319,7 @@ async def test_zeroconf_device_not_in_account(
     """A Tinxy belonging to a different account is reported clearly."""
     aioclient_mock.get(INFO_URL, json={**DEVICE_INFO, "chip_id": "99999999"})
     aioclient_mock.get(CLOUD_URL, json=CLOUD_DEVICES)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: API_KEY}
     )
@@ -328,14 +327,31 @@ async def test_zeroconf_device_not_in_account(
     assert result["errors"] == {"base": "device_not_in_account"}
 
 
+REJECTED_TOKEN = {
+    "error": "invalid_token",
+    "error_description": "Invalid token: access token is invalid",
+}
+
+
+async def test_zeroconf_rejected_token(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The cloud's 401 for a bad token reads as invalid auth, not a crash."""
+    aioclient_mock.get(INFO_URL, json=DEVICE_INFO)
+    aioclient_mock.get(CLOUD_URL, status=401, json=REJECTED_TOKEN)
+    result = await _discover(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "bad"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
 async def test_zeroconf_cloud_failure(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """A cloud lookup failure during discovery is reported, not raised."""
     aioclient_mock.get(INFO_URL, json=DEVICE_INFO)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     with patch(
         "custom_components.tinxylocal.config_flow.read_devices",
         side_effect=RuntimeError("cloud down"),
@@ -422,6 +438,21 @@ async def test_reconfigure_rejects_bad_new_token(
     assert loaded_entry.data[CONF_API_KEY] == API_KEY
 
 
+async def test_reconfigure_rejected_token_from_cloud(
+    hass: HomeAssistant, device_online: AiohttpClientMocker, loaded_entry: MockConfigEntry
+) -> None:
+    """The cloud's real 401 reply is invalid auth (it was "Unexpected error")."""
+    device_online.clear_requests()
+    device_online.get(INFO_URL, json=DEVICE_INFO)
+    device_online.get(CLOUD_URL, status=401, json=REJECTED_TOKEN)
+    result = await _start_reconfigure(hass, loaded_entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_API_KEY: "bad"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert loaded_entry.data[CONF_API_KEY] == API_KEY
+
+
 async def test_reconfigure_rejects_another_device(
     hass: HomeAssistant, loaded_entry: MockConfigEntry
 ) -> None:
@@ -447,9 +478,7 @@ async def test_lock_gets_a_relay_name_backfilled(
     with patch(
         "custom_components.tinxylocal.hub.TinxyLocalHub.validate_ip", return_value="ok"
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_API_KEY: API_KEY}
         )
@@ -479,7 +508,7 @@ async def test_rejected_token_raises_invalid_auth(hass: HomeAssistant) -> None:
 async def test_zeroconf_reuses_a_saved_token(
     hass: HomeAssistant, device_online: AiohttpClientMocker, mock_entry: MockConfigEntry
 ) -> None:
-    """A second device is one click: the token comes from the first entry."""
+    """A saved token still shows the menu (manual stays reachable) and pre-fills cloud."""
     mock_entry.add_to_hass(hass)
     device_online.clear_requests()
     device_online.get(
@@ -487,9 +516,7 @@ async def test_zeroconf_reuses_a_saved_token(
     )
     device_online.get(CLOUD_URL, json=CLOUD_DEVICES)
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
-    )
+    result = await _discover(hass)
     assert result["step_id"] == "zeroconf_confirm"
     # the saved token is pre-filled, so submitting the form as-is works
     result = await hass.config_entries.flow.async_configure(
@@ -552,3 +579,201 @@ async def test_reconfigure_accepts_a_new_token(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert loaded_entry.data[CONF_API_KEY] == "a-fresh-token"
+
+
+# ------------------------------------------------------- manual, no cloud
+
+
+async def _start_manual(hass: HomeAssistant):
+    """Open the user flow and pick the cloud-free path from the menu."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "manual"}
+    )
+
+
+async def test_manual_flow_switch_and_fan(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """IP plus device key, no token: relay count comes from /info, fans from the user."""
+    aioclient_mock.get(INFO_URL, json=FAN_INFO)
+
+    result = await _start_manual(hass)
+    assert result["step_id"] == "manual"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    assert result["step_id"] == "manual_device"
+    assert result["description_placeholders"] == {
+        "model": "WIFI_3SWITCH_1FAN",
+        "relays": "4",
+    }
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "Bedroom", "fan_relays": ["4"]}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Bedroom"
+    assert result["result"].unique_id == FAN_INFO["chip_id"]
+    assert CONF_API_KEY not in result["data"]
+    assert result["data"]["mqtt_pass"] == MQTT_PASS
+    assert result["data"]["device"]["typeId"]["features"] == [
+        "SWITCH", "SWITCH", "SWITCH", "FAN",
+    ]
+
+    # the platforms read the synthesized record exactly like a cloud one
+    from homeassistant.helpers import entity_registry as er
+
+    domains = sorted(
+        e.domain
+        for e in er.async_entries_for_config_entry(
+            er.async_get(hass), result["result"].entry_id
+        )
+        if e.domain in ("switch", "fan", "lock")
+    )
+    assert domains == ["fan", "switch", "switch", "switch"]
+
+
+async def test_manual_flow_lock(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Ticking lock produces the record the lock platform claims."""
+    aioclient_mock.get(INFO_URL, json={**DEVICE_INFO, "state": "0"})
+
+    result = await _start_manual(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "Front Door", "is_lock": True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    device = result["data"]["device"]
+    assert device["typeId"]["gtype"] == "action.devices.types.LOCK"
+    assert device["devices"] == ["Front Door"]
+
+
+async def test_manual_flow_unreachable(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A dead address is a form error, not an entry."""
+    import aiohttp
+
+    aioclient_mock.get(INFO_URL, exc=aiohttp.ClientError)
+    result = await _start_manual(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_manual_flow_already_configured(
+    hass: HomeAssistant, device_online: AiohttpClientMocker, mock_entry: MockConfigEntry
+) -> None:
+    """A device added through the cloud is not added again by hand."""
+    mock_entry.add_to_hass(hass)
+    result = await _start_manual(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_manual_flow_while_discovery_is_pending(
+    hass: HomeAssistant, device_online: AiohttpClientMocker
+) -> None:
+    """An open discovery card must not block adding the device by hand."""
+    discovered = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
+    )
+    assert discovered["type"] is FlowResultType.MENU
+
+    result = await _start_manual(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    assert result["step_id"] == "manual_device"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "Hall"}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # HA drops the discovery card once the device has an entry
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+# ------------------------------------------------------ optional token
+
+
+async def test_token_not_stored_when_unticked(
+    hass: HomeAssistant, device_online: AiohttpClientMocker
+) -> None:
+    """Unticking "remember" leaves no API token in the entry."""
+    result = await _start_cloud(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: API_KEY}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_DEVICE_ID: DEVICE_ID, CONF_HOST: HOST, "save_api_key": False},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_API_KEY not in result["data"]
+
+
+async def test_zeroconf_token_not_stored_when_unticked(
+    hass: HomeAssistant, device_online: AiohttpClientMocker
+) -> None:
+    """Discovery honours the same opt-out."""
+    result = await _discover(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: API_KEY, "save_api_key": False}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_API_KEY not in result["data"]
+
+
+async def test_reconfigure_blank_token_removes_it(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """Clearing the token in reconfigure forgets it; the device keeps working."""
+    result = await _start_reconfigure(hass, loaded_entry)
+    with patch(
+        "custom_components.tinxylocal.hub.TinxyLocalHub.validate_ip", return_value="ok"
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: HOST}
+        )
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert CONF_API_KEY not in loaded_entry.data
+
+
+async def test_zeroconf_manual_needs_only_the_key(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A discovered device added without the cloud: IP and model come from discovery."""
+    aioclient_mock.get(INFO_URL, json=FAN_INFO)
+
+    result = await _discover(hass, "zeroconf_manual")
+    assert result["step_id"] == "zeroconf_manual"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"mqtt_pass": MQTT_PASS}
+    )
+    assert result["step_id"] == "manual_device"
+    assert result["description_placeholders"]["relays"] == "4"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "Bedroom", "fan_relays": ["4"]}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_HOST] == HOST
+    assert result["data"]["mqtt_pass"] == MQTT_PASS
+    assert result["result"].unique_id == FAN_INFO["chip_id"]
+    assert CONF_API_KEY not in result["data"]
