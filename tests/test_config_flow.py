@@ -684,6 +684,29 @@ async def test_manual_flow_already_configured(
     assert result["reason"] == "already_configured"
 
 
+async def test_manual_flow_while_discovery_is_pending(
+    hass: HomeAssistant, device_online: AiohttpClientMocker
+) -> None:
+    """An open discovery card must not block adding the device by hand."""
+    discovered = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=DISCOVERY
+    )
+    assert discovered["type"] is FlowResultType.MENU
+
+    result = await _start_manual(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, "mqtt_pass": MQTT_PASS}
+    )
+    assert result["step_id"] == "manual_device"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"name": "Hall"}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # HA drops the discovery card once the device has an entry
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
 # ------------------------------------------------------ optional token
 
 

@@ -353,7 +353,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "api_not_available"
             if not errors:
                 chip_id = str(info["chip_id"]).strip()
-                await self.async_set_unique_id(chip_id)
+                await self.async_set_unique_id(chip_id, raise_on_progress=False)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 self.manual = {
                     **_manual_base(host, info),
@@ -587,7 +587,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     }.get(status, "cannot_connect")
                 else:
                     # Keyed on the chip id so mDNS discovery recognises it later.
-                    await self.async_set_unique_id(_chip_id(selected_device))
+                    await self.async_set_unique_id(
+                        _chip_id(selected_device), raise_on_progress=False
+                    )
                     self._abort_if_unique_id_configured()
                     return self.async_create_entry(
                         title=selected_device["name"],
